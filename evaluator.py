@@ -9,9 +9,9 @@ Key design:
 - Subprocess isolation: compile + run in a child process so segfaults
   don't kill the evolution loop.
 - Warmup run (1st run discarded) + 3 timed runs per matrix.
-- If clustering metrics are identical to baseline, reuse baseline timing
-  score (combined_score = 1.0) to avoid noise misleading the LLM.
-- If clustering changed: use median of 3 timed runs for combined_score,
+- Reuse the previous score when another candidate has the same clustering
+  fingerprint (cluster counts and maximum cluster sizes).
+- Otherwise, use the median of 3 timed runs for combined_score,
   report mean as a secondary metric.
 - Timing is the primary signal (80%), clustering quality secondary (20%).
 - Slowdown penalty: if median speedup < 0.8, score is penalized.
@@ -45,27 +45,29 @@ _DATA_DIR = os.environ.get("DATA_PATH", os.path.join(_PROJECT_ROOT, "data"))
 _CLOSE_PAIRS_DIR = os.environ.get(
     "CLOSE_PAIR_DATA_PATH", os.path.join(_DATA_DIR, "close_pairs"))
 
-_GTGRAPH_OBJS = " ".join(
+_GTGRAPH_OBJS = [
     os.path.join(_PROJECT_ROOT, "GTgraph", "R-MAT", f)
     for f in ["graph.o", "utils.o", "init.o", "globals.o"]
-)
+]
 
 # TBB may come from a conda env (e.g. env `spgemm` provides tbb-devel).
 # Set TBB_PREFIX explicitly (run_evolve.sh does this on DGX Spark);
 # left unset, the system TBB is used — matches the original local setup.
 _TBB_PREFIX = os.environ.get("TBB_PREFIX")
 
-_INCLUDES = f"-I{os.path.join(_PROJECT_ROOT, 'GTgraph', 'sprng2.0-lite', 'include')}"
+_INCLUDES = [f"-I{os.path.join(_PROJECT_ROOT, 'GTgraph', 'sprng2.0-lite', 'include')}"]
 if _TBB_PREFIX:
-    _INCLUDES += f" -I{os.path.join(_TBB_PREFIX, 'include')}"
+    _INCLUDES.append(f"-I{os.path.join(_TBB_PREFIX, 'include')}")
 
-_LIBS = f"-L{os.path.join(_PROJECT_ROOT, 'GTgraph', 'sprng2.0-lite', 'lib')}"
+_LIBS = [f"-L{os.path.join(_PROJECT_ROOT, 'GTgraph', 'sprng2.0-lite', 'lib')}"]
 if _TBB_PREFIX:
-    _LIBS += f" -L{os.path.join(_TBB_PREFIX, 'lib')}"
-_LIBS += " -lsprng -ltbb -ltbbmalloc -lm"
-_CXXFLAGS = "-O3 -fopenmp -std=c++17 -DTBB"
+    _LIBS.append(f"-L{os.path.join(_TBB_PREFIX, 'lib')}")
+_LIBS += ["-lsprng", "-ltbb", "-ltbbmalloc", "-lm"]
+_CXXFLAGS = ["-O3", "-fopenmp", "-std=c++17", "-DTBB"]
 
-_NTHREADS = os.cpu_count() or 4
+_NTHREADS = int(os.environ.get("OMP_NUM_THREADS") or os.cpu_count() or 4)
+if _NTHREADS < 1:
+    raise ValueError("OMP_NUM_THREADS must be a positive integer")
 
 # ---------------------------------------------------------------------------
 # Scoring weights
@@ -100,12 +102,12 @@ DATASETS: List[Dict[str, Any]] = [
 ]
 
 # Baseline cache stores both timings and clustering metrics.
-_BASELINE_CACHE_FILE = os.path.join(_PROJECT_ROOT, "baseline_timings.json")
+_BASELINE_CACHE_FILE = os.path.join(_PROJECT_ROOT, f"baseline_timings_v2_{_NTHREADS}t.json")
 
 # Fingerprint cache: maps clustering fingerprint → cached combined_score + metrics.
 # If a candidate produces the same clustering as any previous candidate (or parent),
 # we reuse the cached score to eliminate timing noise entirely.
-_FINGERPRINT_CACHE_FILE = os.path.join(_PROJECT_ROOT, "fingerprint_cache.json")
+_FINGERPRINT_CACHE_FILE = os.path.join(_PROJECT_ROOT, f"fingerprint_cache_v2_{_NTHREADS}t.json")
 
 # Timeouts
 _COMPILE_TIMEOUT = 120  # seconds
@@ -159,10 +161,13 @@ def _compile(source_path: str, binary_path: str) -> Tuple[bool, str]:
         compile_src = src_abs
         tmp_src = None
 
-    cmd = f"g++ {_CXXFLAGS} {_INCLUDES} -o {binary_path} {compile_src} {_GTGRAPH_OBJS} {_LIBS}"
+    cmd = [
+        "g++", *_CXXFLAGS, *_INCLUDES, "-o", binary_path,
+        compile_src, *_GTGRAPH_OBJS, *_LIBS,
+    ]
     try:
         result = subprocess.run(
-            cmd, shell=True, capture_output=True, text=True,
+            cmd, capture_output=True, text=True,
             timeout=_COMPILE_TIMEOUT, cwd=_PROJECT_ROOT,
         )
         if result.returncode != 0:

@@ -35,10 +35,10 @@ int main(int argc, char *argv[]) {
 
   string filename = parseFileNamePrefixFromPath(argv[2]);
   string filename_suffix = create_filename_suffix(argv);
-  string topk_outfile = output_path + '/' + filename_suffix;
+  string topk_outfile = string(output_path) + '/' + filename_suffix;
 
   bool save_output = false;
-  int tnums = 64;
+  int tnums = std::getenv("OMP_NUM_THREADS") ? omp_get_max_threads() : 64;
   INDEXTYPE topk = 7;
   CSR<INDEXTYPE, VALUETYPE> A_csr, B_csr, C_csr;
   C_csr.is_value_sorted = sortOutput;

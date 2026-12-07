@@ -1,8 +1,34 @@
 # Cluster-wise SpGEMM
+
+## OpenEvolve experiment review
+
+This branch studies how row-clustering strategies affect sparse matrix squaring.
+Start with the [two-page research brief](OPENEVOLVE_HANDOFF.pdf) and the
+[experiment history and run guide](README_EVOLVE.md).
+
+```bash
+bash review.sh         # Verify the archived candidates and scores with Python 3
+bash review.sh smoke   # Build and check a tiny example against row-wise SpGEMM
+```
+
+The first command works offline. The smoke test uses Linux or WSL with GCC,
+G++, GNU Make, and TBB development libraries. To start a new Hierarchical
+search, prepare the matrix files, close pairs, and API key described in the
+[run guide](README_EVOLVE.md#run-the-checked-in-experiment), then run
+`bash review.sh evolve`.
+
+In July, 16 of 70 Hierarchical candidates reached scoring and 15 completed
+the five-matrix benchmark. Reweighting candidate pairs produced more, smaller
+clusters and cut preprocessing time by 2.4%–14.4% across the five matrices.
+The I54→I62 lineage showed why the input's Jaccard score must be used as given.
+The best family averaged 1.00382 across five measurements (95% interval
+0.9985–1.0092), so stable kernel speedup remains unconfirmed. [July analysis](EVOLUTION_70_ANALYSIS.md)
+
 ## Introduction
 Sparse matrix-sparse matrix multiplication (SpGEMM) is a key kernel in many scientific applications and graph workloads. Unfortunately, SpGEMM is bottlenecked by data movement due to its irregular memory access patterns. We address these issues with `hierarchical clustering` for SpGEMM that leverages both row reordering and cluster-wise computation to improve reuse in the second input (B) matrix with a novel row-clustered matrix format and access pattern in the first input (A) matrix.
 
 This library provides a shared memory parallel implementation of different Cluster-wise SpGEMM kernels. For more information, please read our preprint paper ["Improving SpGEMM Performance Through Matrix Reordering and Cluster-wise Computation"](https://arxiv.org/abs/2507.21253) on arXiv.
+
 
 ## Requirements
 ### Hardware

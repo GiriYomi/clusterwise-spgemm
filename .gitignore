@@ -368,6 +368,8 @@ results/
 evolve_runs/
 test_evolve_*/
 baseline_timings.json
+baseline_timings_v2_*t.json
 fingerprint_cache.json
+fingerprint_cache_v2_*t.json
 evolve_runs.zip
 *.log

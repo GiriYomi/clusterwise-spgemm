@@ -5,6 +5,8 @@
 - `evolve_runs/vlength_20260726_061744`
 - `evolve_runs/hierarchical_20260726_163816`
 
+本文评测器和哈希校验指向 7 月 26 日运行目录中的版本。仓库的 [evaluator.py](evaluator.py) 采用 80/20 计时与聚类评分，适用于 [4 月本地实验](HANDOFF.md) 的口径。
+
 本文把日志中的 70 个真实迭代与各 checkpoint 的 program 数据合并，按 parent ID 重建谱系；同时对 EVOLVE block 做精确 hash、语义 diff，并读取每次评测 artifact 中的逐矩阵 timing、cluster 数和失败原因。
 
 ## 1. 最重要的结论

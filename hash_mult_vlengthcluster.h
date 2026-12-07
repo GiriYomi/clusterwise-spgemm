@@ -420,9 +420,9 @@ inline void hash_numeric_vlcluster_V1(const IT *arpt, const IT *arpt_val, const 
           }
         }
         // copy results from ht to the C_csr
-        sort_and_store_table2mat_vlcluster_V1<sortOutput, IT, NT>(ht_check, ht_value,
-                                                               ccol + offset, cval + cval_offset,
-                                                               (crpt[i + 1] - offset), ht_size);
+        sort_and_store_table2mat_vlcluster<sortOutput, IT, NT>(ht_check, ht_value,
+                                                            ccol + offset, cval + cval_offset,
+                                                            (crpt[i + 1] - offset), ht_size, offset, csz);
       }
     }
   }

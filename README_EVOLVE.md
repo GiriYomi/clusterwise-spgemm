@@ -1,149 +1,100 @@
-# OpenEvolve × Cluster-wise SpGEMM
+# OpenEvolve for Cluster-wise SpGEMM
 
-Evolving the **clustering strategy** of Cluster-wise SpGEMM with
-[OpenEvolve](https://github.com/codelion/openevolve) (open-source AlphaEvolve).
-The LLM repeatedly rewrites the code between `EVOLVE-BLOCK-START` /
-`EVOLVE-BLOCK-END` markers in the C++ sources; the evaluator compiles each
-candidate, benchmarks A² on SuiteSparse matrices, and scores it against the
-baseline. This document covers the evolve setup only — see `README.md` for the
-underlying SpGEMM library.
+This branch uses [OpenEvolve](https://github.com/codelion/openevolve) to optimize
+the row clustering step in [Cluster-wise SpGEMM](README.md). Each candidate
+rewrites a marked C++ block. The evaluator compiles the candidate and benchmarks
+sparse matrix squaring on five SuiteSparse matrices.
 
----
+## Experiment history
 
-## 1. File structure
+| Batch | Evidence |
+| --- | --- |
+| July 26, 2026 | [Full analysis](EVOLUTION_70_ANALYSIS.md) of `hierarchical_20260726_163816` and `vlength_20260726_061744`, added at `a42c6be`. The timing-only evaluator, manifests, and checkpoints were recorded in the machine-local runs. |
+| April 20–21, 2026 | [Local run report](HANDOFF.md) for `hierarchical_20260421_031627` and `vlength_20260420_210803`, committed at `26a4c3a`. It records peak combined scores of 1.0281 and 1.1346 under the 80/20 protocol. The original run outputs were machine-local. |
+| March 17, 2026 | [Hierarchical candidate and metrics](best_hierarchical/) and [Variable-length candidate and metrics](best_vlength/) at `55d4593`. The archived 60% timing and 40% clustering scores were 1.0930 at iteration 49 and 1.3884 at iteration 25. Both records show fingerprint-cache hits. |
 
-### Evolve framework (this bundle)
+### July results
 
-| File | Role |
-|---|---|
-| `evaluator.py` | OpenEvolve evaluator: compile → run → score. Entry points `evaluate()` / `evaluate_stage1()` / `evaluate_stage2()` |
-| `config_vlength.yaml` | Evolution config for VlengthCluster (LLM, prompt, islands, 70 iterations) |
-| `config_hierarchical.yaml` | Same for HierarchicalCluster |
-| `sample/VlengthClusterSpGEMM.cpp` | Initial program #1 — greedy consecutive-row clustering (evolve block inside `main`) |
-| `sample/HierarchicalClusterSpGEMM.cpp` | Initial program #2 — priority-queue + union-find clustering (evolve block = whole `hierachical_clustering_v0` function) |
-| `HANDOFF.md` | Session handoff: past results, observations, next steps |
+The two runs each attempted 70 iterations on ten Cortex-X925 cores.
 
-Both `.cpp` files **must keep** their `// EVOLVE-BLOCK-START` / `// EVOLVE-BLOCK-END`
-markers — OpenEvolve only mutates code between them.
+| Experiment | What the run established |
+| --- | --- |
+| Hierarchical | 16 of 70 candidates passed the source-boundary checks and received a performance score. The best overlap/balance candidate family averaged a combined score of 1.00382 over five measurements (95% confidence interval 0.9985–1.0092). Preprocessing was 2.4% to 14.4% faster across the five training matrices. |
+| Variable-length | The top single score was 1.0253. The same code averaged 0.9928 over 23 measurements. |
 
-### The two experiments
+Stable speedups remain unconfirmed. The analysis calls for independent
+repeats, a Hierarchical rerun that prevents rejected candidates from becoming
+parents, and a final evaluation on held-out matrices.
 
-| | vlength | hierarchical |
-|---|---|---|
-| Constraint | rows in a cluster must be **consecutive** | rows grouped **freely** (union-find) |
-| Output contract | `vector<INDEXTYPE> offset` + `real_max_cluster_size` | `map<INDEXTYPE, vector<INDEXTYPE>>` |
-| Extra input | — | close-pairs file per matrix |
+## Code
 
-### Generated at runtime (git-ignored, machine-specific)
+| Experiment | Seed | Config |
+| --- | --- | --- |
+| Hierarchical, with precomputed similar row pairs | [HierarchicalClusterSpGEMM.cpp](sample/HierarchicalClusterSpGEMM.cpp) | [config_hierarchical.yaml](config_hierarchical.yaml) |
+| Variable-length, with consecutive rows in each cluster | [VlengthClusterSpGEMM.cpp](sample/VlengthClusterSpGEMM.cpp) | [config_vlength.yaml](config_vlength.yaml) |
 
-| Path | What |
-|---|---|
-| `baseline_timings.json` | Baseline timing + clustering metrics cache. **Auto-created on first run — never copy between machines** |
-| `fingerprint_cache.json` | Clustering-fingerprint → score cache (noise elimination). Machine-specific too |
-| `bin/spgemm_candidate_*` | Transient candidate binaries (auto-deleted; leftovers only after a killed run) |
-| `bin/baseline_vlength`, `bin/baseline_hierarchical` | Compiled baseline binaries |
+Commit `26a4c3a` introduced the tracked [evaluator](evaluator.py), configs, and
+seed markers. It scores the same five training matrices with 80% median-timing
+speedup and 20% clustering score. Its fingerprint cache uses cluster counts and
+maximum cluster sizes, so two different row assignments can reuse one score.
+The July analysis uses a timing-only score.
 
----
+The handoff fixes a clustered output writer that dropped values from multi-row
+clusters. The smoke test checks the corrected output against row-wise SpGEMM
+on two clusters whose rows are interleaved. Future timing runs use a fresh
+cache namespace to measure the corrected kernel. The archived results describe
+their original run versions.
 
-## 2. Prerequisites
+## Run the checked-in experiment
 
-1. **Data** — 5 stage-1 matrices, each as `<DATA_PATH>/<name>/<name>.mtx`:
-   `patents_main`, `webbase-1M`, `kkt_power`, `AS365`, `M6`
-2. **Close pairs** (hierarchical only) — `<CLOSE_PAIR_DATA_PATH>/<name>_closepairs.txt`
-   or `<name>.mtx` (both naming conventions are accepted)
-3. **GTgraph objects** — `make rmat` once (produces `GTgraph/R-MAT/*.o` + `libsprng.a`)
-4. **Python** — `pip install openevolve` (developed against 0.2.16)
-5. **API key** — `export OPENAI_API_KEY=...` (config uses `gpt-5`)
+Use Linux or WSL with GCC/G++ (C++17 and OpenMP), GNU Make, TBB development
+libraries, and `python3 -m pip install openevolve==0.2.16` in an active
+Python environment. On Ubuntu, the compiler and TBB packages are
+`build-essential` and `libtbb-dev`. Set `OPENAI_API_KEY` in your
+environment before starting a model run.
 
-### Path configuration (env vars, all optional)
+Place each matrix under `<DATA_PATH>/<name>/<name>.mtx` for `patents_main`,
+`webbase-1M`, `kkt_power`, `AS365`, and `M6`. Hierarchical clustering
+also needs each matrix's close-pairs file, named `<name>_closepairs.txt`
+or `<name>.mtx` in the close-pairs directory.
 
-`evaluator.py` resolves paths in this order:
+| Environment variable | Default |
+| --- | --- |
+| `DATA_PATH` | `data/` in this checkout |
+| `CLOSE_PAIR_DATA_PATH` | `<DATA_PATH>/close_pairs/` |
+| `TBB_PREFIX` | System TBB |
+| `OMP_NUM_THREADS` | Host CPU count |
 
-| Env var | Default | DGX Spark value |
-|---|---|---|
-| `DATA_PATH` | `<repo>/data` | `~/datasets/spgemm` |
-| `CLOSE_PAIR_DATA_PATH` | `<DATA_PATH>/close_pairs` | `~/datasets/spgemm/reordering/close_pairs` |
-| `TBB_PREFIX` | unset → system TBB | `$CONDA_PREFIX` of the `spgemm` conda env |
+The input files are separate from this source checkout. To populate the default
+layout, use `bash run.sh build`, `bash run.sh download`, and
+`bash run.sh gen-pairs-all`. The download command fetches all nine
+paper matrices. With existing matrices, generate one pairs file with
+`bash run.sh gen-pairs <name>`. The generator writes `<name>.mtx` in the
+close-pairs directory.
 
-`TBB_PREFIX` adds `-I$TBB_PREFIX/include -L$TBB_PREFIX/lib` at compile time and
-prepends `$TBB_PREFIX/lib` to `LD_LIBRARY_PATH` when running candidates.
-
----
-
-## 3. Running an experiment
-
-```bash
-cd <repo-root>
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-
-# --- vlength ---
-openevolve-run \
-  sample/VlengthClusterSpGEMM.cpp evaluator.py \
-  --config config_vlength.yaml \
-  --output evolve_runs/vlength_${TIMESTAMP}
-
-# --- hierarchical ---
-openevolve-run \
-  sample/HierarchicalClusterSpGEMM.cpp evaluator.py \
-  --config config_hierarchical.yaml \
-  --output evolve_runs/hierarchical_${TIMESTAMP}
-```
-
-On DGX Spark, export the env vars first:
+Edit [config_hierarchical.yaml](config_hierarchical.yaml) to set the models,
+iteration budget, and checkpoint interval. The launcher builds the GTgraph
+objects and starts the checked-in 80/20 experiment in a new output directory.
 
 ```bash
-conda activate spgemm
-export DATA_PATH=~/datasets/spgemm
-export CLOSE_PAIR_DATA_PATH=~/datasets/spgemm/reordering/close_pairs
-export TBB_PREFIX=$CONDA_PREFIX
-export OPENAI_API_KEY=...   # added manually, never committed
+bash review.sh evolve
+# Or pass a separate Hierarchical configuration file.
+bash review.sh evolve path/to/hierarchical-config.yaml
 ```
 
-Notes:
-- A 70-iteration run takes **~3.5 h** (each iteration ≈ LLM call + compile + 5 matrices × 4 runs). Run it inside `tmux`/`nohup`.
-- First run also measures the baseline (~2 min extra, cached afterwards).
-- Resume from a checkpoint:
-  `openevolve-run ... --checkpoint evolve_runs/<run>/checkpoints/checkpoint_<N>`
+For a key-free assessment of the March Hierarchical candidate on those same
+five matrices, build the dependencies and run the current evaluator directly.
+The score will use the 80/20 protocol.
 
----
-
-## 4. Where results land
-
-Every run writes to **`evolve_runs/<experiment>_<timestamp>/`** — this is the
-agreed location on both machines (local and Spark):
-
-```
-evolve_runs/
-└── vlength_20260420_210803/          # <experiment>_<YYYYmmdd_HHMMSS>
-    ├── best/
-    │   ├── best_program.cpp          # winning program (markers preserved)
-    │   └── best_program_info.json    # score, generation, iteration, metrics
-    ├── checkpoints/checkpoint_<N>/   # every 5 iterations, resumable
-    └── logs/openevolve_*.log         # full evolution log
+```bash
+CC=gcc make rmat
+python3 evaluator.py best_hierarchical/best_program.cpp
 ```
 
-Promotion convention (matches the Spark repo layout): copy a validated
-`best_program.cpp` into **`best_vlength/`** or **`best_hierarchical/`** at the
-repo root, then `make best_hw` builds `bin/Best{Vlength,Hierarchical}SpGEMM_hw`
-and `scripts/evolve/run_best.sh` benchmarks best-vs-baseline on all matrices,
-writing to **`results/evolve-<timestamp>/`**.
-
----
-
-## 5. Scoring (how to read `combined_score`)
-
-```
-combined_score = 0.80 × avg_timing_speedup_median + 0.20 × avg_clustering_score
-```
-
-- **Timing (80 %)** — `baseline_median / candidate_median`, 1 warm-up + 3 timed
-  runs per matrix. Values > 1.0 are faster than baseline.
-- **Clustering (20 %)** — `0.8 × min(baseline_clusters/cand_clusters, 2.0) +
-  0.2 × min(cand_max_cs/baseline_max_cs, 2.0)`, capped at 2.0.
-- Slowdown penalty: if avg speedup < 0.8, score is multiplied by it.
-- Baseline scores exactly **1.0**; anything above is a genuine improvement.
-- Identical clustering fingerprints reuse cached scores (timing-noise immunity).
-
-Reference results so far (70 iterations each, local machine):
-**vlength 1.1346** (webbase-1M 1.41×) · **hierarchical 1.0281** — details and
-evolved-strategy analysis in `HANDOFF.md`.
+Keep the `EVOLVE-BLOCK-START` and `EVOLVE-BLOCK-END` marker lines intact.
+Each output directory contains `best/`, `checkpoints/`, and `logs/`.
+To resume, run `openevolve-run` with the chosen seed, `evaluator.py`,
+`--config`, the original `--output`, and
+`--checkpoint evolve_runs/<run>/checkpoints/checkpoint_<N>`. The run
+outputs and the machine-local timing and fingerprint caches are git-ignored.
+Use a fresh checkout or move the cache files aside when replacing input data.

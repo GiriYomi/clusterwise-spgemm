@@ -1,81 +1,8 @@
-# Handoff — OpenEvolve SpGEMM Clustering Evolution
+# 2026 年 4 月本地 OpenEvolve 实验
 
-**Last session:** 2026-07-26（上一轮实验 2026-04-20 → 04-21）
-**Branch:** `evolve`
-**Status:** 本地两个实验各跑完 70 轮，均超过 baseline。evolve 框架已同步到 DGX Spark，待远端手动装 openevolve + API key 后即可跑。
-**文档分工:** 结构 / 运行方式 / 结果位置 → [README_EVOLVE.md](README_EVOLVE.md)；本文件只记实验状态、结论和下一步。
+4 月 20 日至 21 日，Vlength 和 Hierarchical 各完成 70 轮。本页保留当时的逐矩阵结果和候选策略。仓库的运行说明见 [README_EVOLVE.md](README_EVOLVE.md)，最新一批实验见 [7 月 26 日分析](EVOLUTION_70_ANALYSIS.md)。
 
----
-
-## 1. 项目在做什么
-
-用 [OpenEvolve](https://github.com/codelion/openevolve)（AlphaEvolve 开源实现）演化 Cluster-wise SpGEMM 的**聚类策略**。
-LLM 反复改写 C++ 源码里 `EVOLVE-BLOCK-START/END` 之间的代码块，评估器编译 + 在 SuiteSparse 矩阵上跑 A² 打分，择优迭代。
-
-两条独立演化线：
-
-| | VlengthCluster | Hierarchical |
-|---|---|---|
-| 源文件 | [sample/VlengthClusterSpGEMM.cpp](sample/VlengthClusterSpGEMM.cpp) | [sample/HierarchicalClusterSpGEMM.cpp](sample/HierarchicalClusterSpGEMM.cpp) |
-| Config | [config_vlength.yaml](config_vlength.yaml) | [config_hierarchical.yaml](config_hierarchical.yaml) |
-| 演化目标 | `main()` 里的行分组循环 | `hierachical_clustering_v0()` 整个函数 |
-| 约束 | 行必须**连续**（offset 数组划边界） | 行**可任意**分组（union-find 合并） |
-| 输出契约 | `vector<INDEXTYPE> offset` + `INDEXTYPE real_max_cluster_size` | `map<INDEXTYPE, vector<INDEXTYPE>>` |
-| 额外输入 | 无 | `data/close_pairs/<name>_closepairs.txt` |
-
-两者最终都喂给同一个 `CSR_VlengthCluster` 构造函数和 `HashSpGEMMVLCluster` kernel。
-
----
-
-## 2. 怎么跑
-
-完整命令、路径环境变量（`DATA_PATH` / `CLOSE_PAIR_DATA_PATH` / `TBB_PREFIX`）见 [README_EVOLVE.md](README_EVOLVE.md) §3。
-
-### 环境坑（重要）
-
-- **本地必须用 `/home/yomi/anaconda3/bin/` 下的 openevolve-run**。系统 `/usr/bin/python3` 没装 `openevolve`。
-- `OPENAI_API_KEY` 在本地 `~/.bashrc` 第 145 行（2026-07 已换新 key）。若遇 429 `insufficient_quota`，是账号没余额，不是限流——换 key 或改用 Anthropic 模型。
-- Config 里 `primary_model: "gpt-5"` 实测可用。
-- 单次 70 轮耗时约 **3.5 小时**（每轮 ~3 分钟：LLM 生成 + 编译 + 5 矩阵 × 4 次运行）。建议后台/tmux 跑。
-- `evaluator.py` 的数据路径可用环境变量覆盖（不设则用本地默认 `data/`，行为与旧版完全一致）。
-
-### 本地先决条件（已满足，无需重做）
-
-- 9 个 SuiteSparse 矩阵已下载在 `data/`（`./run.sh download`）
-- 9 个 close-pairs 文件已生成在 `data/close_pairs/`（`./run.sh gen-pairs-all`）
-- 二进制已编译在 `bin/`（`./run.sh build`）
-- `baseline_timings.json` 已有两种 program type 的 baseline
-
-## 2b. DGX Spark 部署状态（2026-07-26 同步）
-
-远程 `dgx-spark:~/projects/clusterwise-spgemm`（ssh config 里主机名是 `dgx-spark`）。
-该 repo 是更新的分支：多了 `scripts/`、`tests/`、`best_*/`、新 makefile（`sample_hw` / `best_hw` target），源码用 `omp_get_max_threads()` 替代硬编码 64 线程。
-
-**已同步过去的文件**（本地 → 远程，远程被覆盖的旧版备份在 `~/projects/clusterwise-spgemm/.pre_evolve_backup/`）：
-
-- `evaluator.py`、`config_vlength.yaml`、`config_hierarchical.yaml`
-- `sample/VlengthClusterSpGEMM.cpp`、`sample/HierarchicalClusterSpGEMM.cpp`
-  ——远程原版**没有 EVOLVE-BLOCK 标记**，且 hierarchical 缺 evaluator 必需的
-  `# of clusters` / `max_cluster_size for SpGEMM` 统计输出，必须用本地版
-- `HANDOFF.md`、`README_EVOLVE.md`
-
-**远程数据位置**（已就绪，勿动）：
-
-- 矩阵：`~/datasets/spgemm/<name>/<name>.mtx`（5 个 stage1 全有）
-- close-pairs：`~/datasets/spgemm/reordering/close_pairs/<name>.mtx`（注意后缀是 .mtx，evaluator 两种命名都认）
-- GTgraph `.o` + `libsprng.a` 已编译好
-
-**远端跑之前还差两步（手动）：**
-
-1. `pip install openevolve`（conda `spgemm` 环境或 base，推荐 0.2.16 与本地一致）
-2. `export OPENAI_API_KEY=...`（用户手动添加，不进 git）
-
-跑法见 README_EVOLVE.md §3 的 DGX Spark 小节（需 export 三个路径变量）。
-**注意**：`baseline_timings.json` / `fingerprint_cache.json` 是机器相关的，**没有**同步过去——spark 首跑会自动重新测 baseline，这是正确行为，别从本地拷。
-
----
-
-## 3. 评分机制（[evaluator.py](evaluator.py)）
+## 评分机制
 
 ```
 combined_score = 0.80 × avg_timing_speedup_median + 0.20 × avg_clustering_score
@@ -84,14 +11,14 @@ combined_score = 0.80 × avg_timing_speedup_median + 0.20 × avg_clustering_scor
 - **timing (80%)**：`baseline_median_ms / candidate_median_ms`，1 次 warmup + 3 次计时取中位数
 - **clustering (20%)**：`0.8 × min(baseline_clusters/cand_clusters, 2.0) + 0.2 × min(cand_max_cs/baseline_max_cs, 2.0)`，封顶 2.0 防刷分
 - **slowdown penalty**：若 `avg_timing_speedup_median < 0.8`，`combined *= avg_speedup`
-- baseline 得分 = 1.0，**> 1.0 即改进**
+- baseline 得分为 1.0。总分同时受计时和聚类指标影响。
 
 两个 config 的 prompt 里都写了 80/20，与代码常量 `_WEIGHT_TIMING=0.80` / `_WEIGHT_CLUSTERING=0.20` 一致。
 
 **Stage-1 数据集**（实际只用这 5 个，`evaluate()` 硬编码只跑 stage1）：
 `patents_main`, `webbase-1M`, `kkt_power`, `AS365`, `M6`
 
-`NLR`, `GAP-road`, `europe_osm`, `com-LiveJournal` 标了 `stage1: False`，当前从未被跑到——`evaluate_stage2()` 直接调用 `evaluate()`，也只跑 stage1。想上全量得改 [evaluator.py:662](evaluator.py#L662)。
+`NLR`、`GAP-road`、`europe_osm`、`com-LiveJournal` 在本批实验中未评测。[评测入口](evaluator.py#L690)中的 `evaluate_stage2()` 同样调用只跑 stage 1 的 `evaluate()`。
 
 ### Fingerprint 缓存
 
@@ -99,7 +26,7 @@ combined_score = 0.80 × avg_timing_speedup_median + 0.20 × avg_clustering_scor
 
 ---
 
-## 4. 上次实验结果
+## 实验结果
 
 ### VlengthCluster — `evolve_runs/vlength_20260420_210803/`
 
@@ -115,7 +42,7 @@ combined_score = 0.80 × avg_timing_speedup_median + 0.20 × avg_clustering_scor
 
 `avg_timing_speedup_median = 1.0445`, `avg_clustering_score = 1.4946`
 
-**演化出的策略**（[best_program.cpp](evolve_runs/vlength_20260420_210803/best/best_program.cpp)）：
+**演化出的策略**（原始文件 `evolve_runs/vlength_20260420_210803/best/best_program.cpp`）：
 把 Jaccard 换成 **overlap coefficient**（从 Jaccard 反推交集大小再除以 min degree），再叠四层启发式：
 1. **degree-aware 阈值放松**：min-degree 越大放松越少（≥1024 放松 0.02，≥256 放松 0.06，≥64 放松 0.03）——高度数行谨慎合并防 cache thrash
 2. **adjacency stitching**：与簇头不够像时，退而比较**前一行**（阈值再降 0.05，且要求 degree 比 ≤ 2.5）
@@ -136,7 +63,7 @@ combined_score = 0.80 × avg_timing_speedup_median + 0.20 × avg_clustering_scor
 
 `avg_timing_speedup_median = 1.0342`, `avg_clustering_score = 1.0037`
 
-**演化出的策略**（[best_program.cpp](evolve_runs/hierarchical_20260421_031627/best/best_program.cpp)）：
+**演化出的策略**（原始文件 `evolve_runs/hierarchical_20260421_031627/best/best_program.cpp`）：
 骨架（priority queue + union-find）保持不变，唯一改动是把 `jaccard_similarity` 换成**列频率加权 Jaccard**：
 - 预计算 `col_w[c]` = 引用列 c 的行数
 - 相似度 = `Σ col_w[共享列] / (row_w[a] + row_w[b] - Σ col_w[共享列])`
@@ -146,7 +73,7 @@ combined_score = 0.80 × avg_timing_speedup_median + 0.20 × avg_clustering_scor
 
 ---
 
-## 5. 观察 & 下一步方向
+## 当时的观察
 
 **Vlength vs Hierarchical 的性质差异很明显：**
 
@@ -162,20 +89,8 @@ combined_score = 0.80 × avg_timing_speedup_median + 0.20 × avg_clustering_scor
 
 ---
 
-## 6. 文件位置速查
+## 存档线索
 
-| 内容 | 路径 |
-|---|---|
-| 演化输出（本次） | `evolve_runs/vlength_20260420_210803/`, `evolve_runs/hierarchical_20260421_031627/` |
-| best program | `<run_dir>/best/best_program.cpp` + `best_program_info.json` |
-| checkpoint（可 resume） | `<run_dir>/checkpoints/checkpoint_70` |
-| 完整日志 | `<run_dir>/logs/openevolve_*.log` |
-| baseline 计时缓存 | `baseline_timings.json`（机器相关，勿跨机拷贝） |
-| 指纹缓存 | `fingerprint_cache.json`（机器相关，勿跨机拷贝） |
-| 更早的历史 run | `evolve_runs/20260316_*`, `evolve_runs/20260317_*` |
-| evolve 使用文档 | `README_EVOLVE.md`（结构 / 运行 / 结果位置） |
-| spark 端备份 | `dgx-spark:~/projects/clusterwise-spgemm/.pre_evolve_backup/` |
+4 月两次运行的本地存档包含 `best/`、`checkpoints/checkpoint_70/` 和 `logs/`。更早的运行位于 `evolve_runs/20260316_*` 和 `evolve_runs/20260317_*`，仓库保留了 3 月的 [Hierarchical](best_hierarchical/) 和 [Vlength](best_vlength/) 候选快照。
 
-Resume 命令：`--checkpoint evolve_runs/<run>/checkpoints/checkpoint_70`
-
-**清理提醒**：`bin/spgemm_candidate_*` 是被中断的 run 留下的临时二进制，可以删。
+7 月 26 日部署记录指向 `dgx-spark:~/projects/clusterwise-spgemm`，同步前备份在该目录下的 `.pre_evolve_backup/`。当时的矩阵和 close-pairs 路径分别为 `~/datasets/spgemm/<name>/<name>.mtx` 和 `~/datasets/spgemm/reordering/close_pairs/<name>.mtx`。本地的计时和指纹缓存未同步。

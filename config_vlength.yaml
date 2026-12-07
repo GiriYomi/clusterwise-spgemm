@@ -53,26 +53,26 @@ prompt:
 
     # OPTIMIZATION GOAL
 
-    Maximize the combined score. The evaluator uses stabilized timing
-    (1 warmup run + 10 timed runs, mean used for scoring).
+    Maximize the combined score. The evaluator uses the median of three
+    process measurements. Each process warms up the kernel and averages
+    10 timed kernel runs.
 
     1. **Timing speedup (80% of score):**
        - baseline_median_time / candidate_median_time. >1.0 means faster.
-       - This is the PRIMARY signal. Lower number is better.
-       - WARNING: if mean speedup < 0.8, a penalty multiplier is applied.
+       - This is the PRIMARY signal. Higher speedup is better.
+       - WARNING: if the average median speedup is below 0.8, a penalty multiplier is applied.
          Do NOT produce clustering that makes SpGEMM significantly slower.
 
     2. **Clustering quality (20% of score, deterministic, capped at 2.0):**
-       - Fewer clusters = larger average cluster size = more cache reuse.
+       - Fewer clusters raise this component. Use measured timing to assess the speed impact.
          Measured as: 0.80 × min(baseline_clusters / candidate_clusters, 2.0)
                     + 0.20 × min(candidate_max_cs / baseline_max_cs, 2.0)
        - Capped at 2.0 to prevent gaming via extreme over-clustering.
 
     Combined: score = 0.80 × timing_speedup + 0.20 × clustering_quality.
 
-    IMPORTANT: If clustering metrics are IDENTICAL to baseline (no change),
-    combined_score = 1.0 exactly. Only genuine clustering improvements count.
-    Score > 1.0 = improvement over baseline.
+    The evaluator can reuse an existing score for candidates with the same
+    cluster counts and maximum cluster sizes.
 
     # STRATEGIES TO EXPLORE
 

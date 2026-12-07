@@ -3,12 +3,12 @@ set -e
 
 PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
 BIN="$PROJECT_ROOT/bin"
-TESTDATA="$PROJECT_ROOT/testdata"
-DATA_DIR="$PROJECT_ROOT/data"
+DATA_DIR="${DATA_PATH:-"$PROJECT_ROOT/data"}"
+PAIRS_DIR="${CLOSE_PAIR_DATA_PATH:-"$DATA_DIR/close_pairs"}"
 RESULTS_DIR="$PROJECT_ROOT/results"
 NTHREADS="${OMP_NUM_THREADS:-$(nproc)}"
 
-# ── 10 representative matrices from the paper ─────────────
+# ── Nine representative matrices from the paper ─────────────
 # Paper: "Improving SpGEMM Performance Through Matrix Reordering
 #         and Cluster-wise Computation" (arXiv:2507.21253)
 # Operation: A^2 (matrix squaring), 64 threads on AMD EPYC 7763
@@ -25,30 +25,27 @@ REPRESENTATIVE_MATRICES=(
 )
 
 # ── Build ──────────────────────────────────────────────────
-build() {
+build() (
+    cd "$PROJECT_ROOT"
     echo "=== Building dependencies ==="
-    (cd "$PROJECT_ROOT" && CC=gcc make rmat 2>&1 | tail -3)
+    CC=gcc make rmat
 
     mkdir -p "$BIN"
-    CXXFLAGS="-O3 -fopenmp -std=c++17 -DTBB"
-    INCLUDES="-I${PROJECT_ROOT}/GTgraph/sprng2.0-lite/include"
-    OBJS="${PROJECT_ROOT}/GTgraph/R-MAT/graph.o ${PROJECT_ROOT}/GTgraph/R-MAT/utils.o ${PROJECT_ROOT}/GTgraph/R-MAT/init.o ${PROJECT_ROOT}/GTgraph/R-MAT/globals.o"
-    LIBS="-L${PROJECT_ROOT}/GTgraph/sprng2.0-lite/lib -lsprng -ltbb -ltbbmalloc -lm"
-
-    echo "=== Compiling VlengthClusterSpGEMM ==="
-    g++ $CXXFLAGS $INCLUDES -o "$BIN/VlengthClusterSpGEMM" \
-        "$PROJECT_ROOT/sample/VlengthClusterSpGEMM.cpp" $OBJS $LIBS
-
-    echo "=== Compiling HierarchicalClusterSpGEMM ==="
-    g++ $CXXFLAGS $INCLUDES -o "$BIN/HierarchicalClusterSpGEMM" \
-        "$PROJECT_ROOT/sample/HierarchicalClusterSpGEMM.cpp" $OBJS $LIBS
-
-    echo "=== Compiling GenerateCandidatePairs ==="
-    g++ $CXXFLAGS $INCLUDES -o "$BIN/GenerateCandidatePairs" \
-        "$PROJECT_ROOT/sample/GenerateCandidatePairs.cpp" $OBJS $LIBS
+    local target
+    for target in VlengthClusterSpGEMM HierarchicalClusterSpGEMM GenerateCandidatePairs; do
+        local validation=()
+        if [[ "$target" == HierarchicalClusterSpGEMM && "${VALIDATE_HIERARCHICAL:-0}" == 1 ]]; then
+            validation=(-DVALIDATE=1)
+        fi
+        echo "=== Compiling $target ==="
+        g++ -O3 -fopenmp -std=c++17 -DTBB -IGTgraph/sprng2.0-lite/include \
+            "${validation[@]}" -o "$BIN/$target" "sample/$target.cpp" \
+            GTgraph/R-MAT/{graph,utils,init,globals}.o -LGTgraph/sprng2.0-lite/lib \
+            -lsprng -ltbb -ltbbmalloc -lm
+    done
 
     echo "=== Build complete ==="
-}
+)
 
 # ── Download ───────────────────────────────────────────────
 download_matrix() {
@@ -89,7 +86,7 @@ download_matrix() {
 }
 
 download_representative() {
-    echo "=== Downloading 10 representative matrices from SuiteSparse ==="
+    echo "=== Downloading nine representative matrices from SuiteSparse ==="
     echo "    (Total ~1.3 GB compressed, ~3 GB extracted)"
     echo ""
     mkdir -p "$DATA_DIR"
@@ -105,10 +102,10 @@ generate_close_pairs() {
     local name="$1"
     local mtx_file="$DATA_DIR/$name/$name.mtx"
     local topk="${2:-7}"
-    local pairs_dir="$DATA_DIR/close_pairs"
-    local pairs_file="$pairs_dir/${name}_closepairs.txt"
+    local pairs_dir="$PAIRS_DIR"
+    local pairs_file="$pairs_dir/$name.mtx"
 
-    if [[ -f "$pairs_file" ]]; then
+    if [[ -f "$pairs_file" || -f "$pairs_dir/${name}_closepairs.txt" ]]; then
         echo "[skip] close-pairs for $name already exists"
         return
     fi
@@ -120,9 +117,9 @@ generate_close_pairs() {
 
     mkdir -p "$pairs_dir"
     echo "[generate] close-pairs for $name (topk=$topk) ..."
-    export CLOSE_PAIR_DATA_PATH="$pairs_dir"
-    OMP_NUM_THREADS=$NTHREADS "$BIN/GenerateCandidatePairs" \
+    OMP_NUM_THREADS=$NTHREADS CLOSE_PAIR_DATA_PATH="$pairs_dir" "$BIN/GenerateCandidatePairs" \
         text "$mtx_file" "$mtx_file" "$topk" -s
+    test -f "$pairs_file"
     echo "[ok] $pairs_file"
 }
 
@@ -210,7 +207,10 @@ bench() {
             echo ""
 
             # HierarchicalClusterSpGEMM: A * A with close-pairs
-            local pairs_file="$DATA_DIR/close_pairs/${name}_closepairs.txt"
+            local pairs_file="$PAIRS_DIR/${name}_closepairs.txt"
+            if [[ ! -f "$pairs_file" ]]; then
+                pairs_file="$PAIRS_DIR/$name.mtx"
+            fi
             if [[ -f "$pairs_file" ]]; then
                 echo "--- HierarchicalClusterSpGEMM ---"
                 OMP_NUM_THREADS=$threads "$BIN/HierarchicalClusterSpGEMM" \
@@ -234,7 +234,7 @@ Usage: ./run.sh <command> [args...]
 
 Commands:
   build                                        Build all binaries
-  download                                     Download 10 representative matrices (~1.3 GB)
+  download                                     Download nine representative matrices (~1.3 GB)
   gen-pairs [name] [topk]                      Generate close-pairs for hierarchical clustering
   gen-pairs-all [topk]                         Generate close-pairs for all downloaded matrices
 
@@ -285,27 +285,39 @@ case "${1:-}" in
         shift; bench "$@"
         ;;
     test)
-        build
-        echo ""
-        echo "############################################"
-        echo "# Quick test: VlengthClusterSpGEMM (gen)  #"
-        echo "############################################"
+        smoke_dir="$(mktemp -d)"
+        trap 'rm -rf -- "$smoke_dir"' EXIT
+        BIN="$smoke_dir/bin"
+        VALIDATE_HIERARCHICAL=1 build
+
+        matrix="$smoke_dir/tiny.mtx"
+        cat > "$matrix" <<'MATRIX'
+%%MatrixMarket matrix coordinate real general
+4 4 8
+1 1 1
+1 3 2
+2 2 3
+2 4 4
+3 1 5
+3 3 6
+4 2 7
+4 4 8
+MATRIX
+
+        mkdir "$smoke_dir/close_pairs"
+        OMP_NUM_THREADS=1 CLOSE_PAIR_DATA_PATH="$smoke_dir/close_pairs" "$BIN/GenerateCandidatePairs" \
+            text "$matrix" "$matrix" 2 -s
+        pairs="$smoke_dir/close_pairs/tiny.mtx"
+        test -s "$pairs"
         run_vlength_gen 10 4 8 4
-
-        echo ""
-        echo "############################################"
-        echo "# Quick test: VlengthClusterSpGEMM (text) #"
-        echo "############################################"
-        run_vlength_text "$TESTDATA/test_matrix.mtx" "$TESTDATA/test_matrix.mtx" 8 4
-
-        echo ""
-        echo "################################################"
-        echo "# Quick test: HierarchicalClusterSpGEMM (text) #"
-        echo "################################################"
-        run_hierarchical_text "$TESTDATA/test_matrix.mtx" "$TESTDATA/test_matrix.mtx" "$TESTDATA/close_pairs.txt" 8 4
-
-        echo ""
-        echo "=== All tests passed ==="
+        run_vlength_text "$matrix" "$matrix" 2 1
+        log="$smoke_dir/hierarchical.log"
+        run_hierarchical_text "$matrix" "$matrix" "$pairs" 2 1 > "$log"
+        cat "$log"
+        grep -Fx '# of clusters: 2' "$log" >/dev/null
+        grep -Fx 'Output NNZ (row-wise, hierarchical): 8, 8' "$log" >/dev/null
+        grep -Fx 'RowSpGEMM == HashSpGEMMVLCluster ? 1' "$log" >/dev/null
+        echo "Smoke passed: two row clusters and numerical agreement with RowSpGEMM."
         ;;
     *)
         usage

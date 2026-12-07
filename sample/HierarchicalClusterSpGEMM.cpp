@@ -36,7 +36,9 @@ using namespace std;
 #define VALUETYPE double
 #define INDEXTYPE int64_t
 
+#ifndef VALIDATE
 #define VALIDATE 0
+#endif
 
 using item_t = pair<VALUETYPE, pair<INDEXTYPE, INDEXTYPE>>;
 auto cmp = [](const item_t &a, const item_t &b){ return a.first < b.first; };
@@ -137,15 +139,9 @@ int main(int argc, char *argv[]) {
     return -1;
   }
   if (argc >= 6) {
-    cout
-        << "Normal usage: ./spgemm {gen|binary|text} {rmat|er|matrix1.txt} {scale|matrix2.txt} {edgefactor|candidate_pairs.txt} <cluster_size> <numthreads>"
-        << endl;
     cluster_size = atoi(argv[5]);
   }
   if (argc >= 7) {
-    cout
-        << "Normal usage: ./spgemm {gen|binary|text} {rmat|er|matrix1.txt} {scale|matrix2.txt} <cluster_size> <signature_length> <band_size> <numthreads>"
-        << endl;
     tnums = {atoi(argv[6])};
   }
 
@@ -231,9 +227,28 @@ int main(int argc, char *argv[]) {
     CSR<INDEXTYPE,VALUETYPE> C_csr_hash;
     RowSpGEMM<false, sortOutput>(A_csr, B_csr, C_csr_hash, multiplies<VALUETYPE>(), plus<VALUETYPE>(), "");
     if(!sortOutput) C_csr_hash.sortIds();
-    cout << "RowSpGEMM == HashSpGEMMVLCluster ? " << (C_csr_hash==C_csr) << endl << endl;
+    bool matches = C_csr_hash.rows == C_csr.rows && C_csr_hash.cols == C_csr.cols;
+    INDEXTYPE packed_row = 0;
+    const ErrorTolerantEqual<VALUETYPE> equal_value(EPSILON);
+    for (const auto &cluster : clusters) {
+      for (INDEXTYPE original_row : cluster.second) {
+        auto actual_first = C_csr.rowptr[packed_row];
+        auto actual_last = C_csr.rowptr[++packed_row];
+        auto expected_first = C_csr_hash.rowptr[original_row];
+        auto expected_last = C_csr_hash.rowptr[original_row + 1];
+        matches = matches &&
+            std::equal(C_csr.colids + actual_first, C_csr.colids + actual_last,
+                       C_csr_hash.colids + expected_first, C_csr_hash.colids + expected_last) &&
+            std::equal(C_csr.values + actual_first, C_csr.values + actual_last,
+                       C_csr_hash.values + expected_first, C_csr_hash.values + expected_last,
+                       equal_value);
+      }
+    }
+    cout << "Output NNZ (row-wise, hierarchical): " << C_csr_hash.nnz << ", " << C_csr.nnz << endl;
+    cout << "RowSpGEMM == HashSpGEMMVLCluster ? " << matches << endl << endl;
     C_csr_hash.make_empty();
     C_csr.make_empty();
+    if (!matches) return 1;
 #endif
     C_csr_vlength_cluster.make_empty();
   }
